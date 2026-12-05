@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import User from '../models/User.js';
 import Resume from '../models/Resume.js';
@@ -21,6 +20,11 @@ const registerSchema = z.object({
   password: z.string().min(10, 'Password must be at least 10 characters').max(128)
 });
 
+const loginSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email.').max(254),
+  password: z.string().min(1, 'Password is required.').max(128)
+});
+
 // GET CSRF token endpoint
 router.get('/csrf-token', (req, res) => {
   const existing = req.cookies?.resumeiq_csrf;
@@ -31,7 +35,7 @@ router.get('/csrf-token', (req, res) => {
 // Register
 router.post('/register', async (req, res, next) => {
   try {
-    const input = registerSchema.parse(req.body);
+    const input = registerSchema.parse(req.body ?? {});
     const email = input.email.toLowerCase();
     if (await User.exists({ email })) {
       return res.status(409).json({ error: 'An account with this email already exists.' });
@@ -41,15 +45,22 @@ router.post('/register', async (req, res, next) => {
       email,
       passwordHash: await bcrypt.hash(input.password, 12)
     });
-    issueCookie(res, String(user._id));
-    const csrfToken = req.cookies?.resumeiq_csrf;
+    const csrfToken = issueCookie(res, String(user._id));
     res.status(201).json({
-      user: { id: user.id, name: user.name, email: user.email },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        activeResumeId: (user as any).activeResumeId || null
+      },
       csrfToken
     });
   } catch (e: any) {
     if (e?.name === 'ZodError') {
       return res.status(400).json({ error: e.errors?.[0]?.message || 'Please check your registration details.' });
+    }
+    if (e?.code === 11000) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
     }
     next(e);
   }
@@ -58,16 +69,20 @@ router.post('/register', async (req, res, next) => {
 // Login
 router.post('/login', async (req, res, next) => {
   try {
-    const email = z.string().email('Please enter a valid email.').parse(req.body.email).toLowerCase();
-    const password = z.string().min(1, 'Password is required.').max(128).parse(req.body.password);
+    const input = loginSchema.parse(req.body ?? {});
+    const email = input.email.toLowerCase();
     const user = await User.findOne({ email });
-    if (!user || !user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
+    if (!user || !user.passwordHash || !(await bcrypt.compare(input.password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
-    issueCookie(res, String(user._id));
-    const csrfToken = req.cookies?.resumeiq_csrf;
+    const csrfToken = issueCookie(res, String(user._id));
     res.json({
-      user: { id: user.id, name: user.name, email: user.email },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        activeResumeId: (user as any).activeResumeId || null
+      },
       csrfToken
     });
   } catch (e: any) {
@@ -88,7 +103,7 @@ const googleAuthSchema = z.object({
 
 router.post('/google', async (req, res, next) => {
   try {
-    const input = googleAuthSchema.parse(req.body);
+    const input = googleAuthSchema.parse(req.body ?? {});
     let email = input.email?.trim().toLowerCase();
     let name = input.name?.trim();
     let googleId = input.googleId;
@@ -128,10 +143,14 @@ router.post('/google', async (req, res, next) => {
       await user.save();
     }
 
-    issueCookie(res, String(user._id));
-    const csrfToken = req.cookies?.resumeiq_csrf;
+    const csrfToken = issueCookie(res, String(user._id));
     res.json({
-      user: { id: user.id, name: user.name, email: user.email },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        activeResumeId: (user as any).activeResumeId || null
+      },
       csrfToken
     });
   } catch (e: any) {
@@ -151,9 +170,9 @@ router.post('/logout', (_req, res) => {
 // Current user
 router.get('/me', requireAuth, async (req: AuthRequest, res, next) => {
   try {
-    const payload = jwt.verify(req.cookies.resumeiq_token, process.env.JWT_SECRET!) as { sub: string };
-    const user = await User.findById(payload.sub).select('name email activeResumeId createdAt');
+    const user = await User.findById(req.userId).select('name email activeResumeId createdAt');
     if (!user) return res.status(401).json({ error: 'Account not found.' });
+    const csrfToken = req.cookies?.resumeiq_csrf || issueCsrfToken(res);
     res.json({
       user: {
         id: user.id,
@@ -162,7 +181,7 @@ router.get('/me', requireAuth, async (req: AuthRequest, res, next) => {
         activeResumeId: (user as any).activeResumeId || null,
         createdAt: (user as any).createdAt
       },
-      csrfToken: req.cookies?.resumeiq_csrf
+      csrfToken
     });
   } catch (e) {
     next(e);

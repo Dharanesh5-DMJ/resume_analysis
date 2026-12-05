@@ -7,6 +7,17 @@ export interface AuthRequest extends Request {
   csrfToken?: string;
 }
 
+function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret) {
+    const err: any = new Error('Server authentication configuration is missing.');
+    err.status = 500;
+    console.error('JWT_SECRET environment variable is not configured.');
+    throw err;
+  }
+  return secret;
+}
+
 export function issueCsrfToken(res: Response): string {
   const token = crypto.randomBytes(32).toString('hex');
   res.cookie('resumeiq_csrf', token, {
@@ -19,10 +30,10 @@ export function issueCsrfToken(res: Response): string {
   return token;
 }
 
-export function issueCookie(res: Response, userId: string) {
+export function issueCookie(res: Response, userId: string): string {
   const token = jwt.sign(
     { sub: userId },
-    process.env.JWT_SECRET!,
+    getJwtSecret(),
     { expiresIn: process.env.JWT_EXPIRES_IN || '1d' } as jwt.SignOptions
   );
 
@@ -34,12 +45,23 @@ export function issueCookie(res: Response, userId: string) {
     maxAge: 24 * 60 * 60 * 1000
   });
 
-  issueCsrfToken(res);
+  return issueCsrfToken(res);
 }
 
 export function clearCookies(res: Response) {
-  res.clearCookie('resumeiq_token', { path: '/' });
-  res.clearCookie('resumeiq_csrf', { path: '/' });
+  const isProd = process.env.NODE_ENV === 'production';
+  res.clearCookie('resumeiq_token', {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: 'lax',
+    path: '/'
+  });
+  res.clearCookie('resumeiq_csrf', {
+    httpOnly: false,
+    secure: isProd,
+    sameSite: 'lax',
+    path: '/'
+  });
 }
 
 export function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
@@ -48,8 +70,15 @@ export function requireAuth(req: AuthRequest, res: Response, next: NextFunction)
     return res.status(401).json({ error: 'Please sign in to continue.' });
   }
 
+  let secret: string;
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET!) as { sub: string };
+    secret = getJwtSecret();
+  } catch (err) {
+    return next(err);
+  }
+
+  try {
+    const payload = jwt.verify(token, secret) as { sub: string };
     req.userId = payload.sub;
     next();
   } catch {

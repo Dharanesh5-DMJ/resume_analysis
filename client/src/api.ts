@@ -7,11 +7,11 @@ export function setCsrfToken(token: string | null) {
 }
 
 export function getCsrfToken(): string | null {
-  if (cachedCsrfToken) return cachedCsrfToken;
   if (typeof document !== 'undefined') {
     const match = document.cookie.match(/(?:^|;\s*)resumeiq_csrf=([^;]+)/);
     if (match) return decodeURIComponent(match[1]);
   }
+  if (cachedCsrfToken) return cachedCsrfToken;
   return null;
 }
 

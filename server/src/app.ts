@@ -21,15 +21,20 @@ export async function connectDatabase(): Promise<typeof mongoose> {
   if (mongoose.connection.readyState === 1) {
     return mongoose;
   }
-  const uri = process.env.MONGODB_URI;
+  const uri = process.env.MONGODB_URI?.trim();
   if (!uri) {
-    throw new Error('MONGODB_URI environment variable is not configured.');
+    const err: any = new Error('Server database configuration is missing.');
+    err.status = 500;
+    console.error('MONGODB_URI environment variable is not configured.');
+    throw err;
   }
   if (!dbConnectPromise) {
-    dbConnectPromise = mongoose.connect(uri).catch((err) => {
-      dbConnectPromise = null;
-      throw err;
-    });
+    dbConnectPromise = mongoose
+      .connect(uri, { serverSelectionTimeoutMS: 10000 })
+      .catch((err) => {
+        dbConnectPromise = null;
+        throw err;
+      });
   }
   return dbConnectPromise;
 }
@@ -162,9 +167,39 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
     return res.status(400).json({ error: err.message });
   }
 
+  // Handle malformed JSON request bodies
+  if (err instanceof SyntaxError && 'body' in err) {
+    return res.status(400).json({ error: 'Invalid JSON request payload.' });
+  }
+
+  // Handle CORS rejections
+  if (typeof err?.message === 'string' && err.message.includes('not allowed by CORS')) {
+    return res.status(403).json({ error: 'Cross-origin request blocked.' });
+  }
+
+  // Handle MongoDB duplicate key errors
+  if (err?.code === 11000) {
+    return res.status(409).json({ error: 'A record with this value already exists.' });
+  }
+
+  // Handle Mongoose validation / cast errors
+  if (err?.name === 'ValidationError' || err?.name === 'CastError') {
+    return res.status(400).json({ error: 'Invalid request data.' });
+  }
+
+  // Handle database connectivity / timeout failures without leaking connection strings
+  if (
+    err?.name === 'MongooseServerSelectionError' ||
+    err?.name === 'MongoNetworkError' ||
+    err?.name === 'MongoTimeoutError'
+  ) {
+    console.error('Database connection error:', err?.message || err);
+    return res.status(503).json({ error: 'Database service unavailable. Please try again later.' });
+  }
+
   const status = err?.status || 500;
   const message = status === 500 ? 'Internal server error' : err.message;
-  if (status === 500) {
+  if (status >= 500) {
     console.error('Unhandled request error:', err);
   }
   res.status(status).json({ error: message });

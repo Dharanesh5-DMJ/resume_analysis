@@ -53,7 +53,7 @@ import {
   Target,
   Check
 } from 'lucide-react';
-import { API_BASE, api, json } from './api';
+import { API_BASE, api, json, setCsrfToken } from './api';
 
 type User = { id: string; name: string; email: string };
 
@@ -1197,8 +1197,9 @@ export default function App() {
   };
 
   useEffect(() => {
-    api<{ user: User & { activeResumeId?: string } }>('/auth/me')
+    api<{ user: User & { activeResumeId?: string }; csrfToken?: string }>('/auth/me')
       .then(async r => {
+        if (r.csrfToken) setCsrfToken(r.csrfToken);
         setUser(r.user);
         const resList = await loadResumes(r.user?.activeResumeId);
         const actId = r.user?.activeResumeId || resList[0]?._id;
@@ -1220,6 +1221,7 @@ export default function App() {
 
   async function submitAuth(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setAuthError(null);
 
     const emailTrimmed = auth.email.trim();
@@ -1246,18 +1248,19 @@ export default function App() {
 
     setBusy(true);
     try {
-      const data = await api<{ user: User }>(
+      const data = await api<{ user: User & { activeResumeId?: string }; csrfToken?: string }>(
         `/auth/${authMode === 'register' ? 'register' : 'login'}`,
         json('POST', {
           ...auth,
           email: emailTrimmed
         })
       );
+      if (data.csrfToken) setCsrfToken(data.csrfToken);
       setUser(data.user);
       setAuth({ name: '', email: '', password: '' });
       setAuthError(null);
-      const resList = await loadResumes((data.user as any)?.activeResumeId);
-      const actId = (data.user as any)?.activeResumeId || resList[0]?._id;
+      const resList = await loadResumes(data.user?.activeResumeId);
+      const actId = data.user?.activeResumeId || resList[0]?._id;
       if (actId) {
         loadResumeAnalysis(actId);
         loadRecommendedJobs(actId);
@@ -1276,11 +1279,15 @@ export default function App() {
   }
 
   async function logout() {
-    await api('/auth/logout', json('POST'));
-    setUser(null);
-    setResumes([]);
-    setCurrent(null);
-    setCurrentId(null);
+    try {
+      await api('/auth/logout', json('POST'));
+    } finally {
+      setCsrfToken(null);
+      setUser(null);
+      setResumes([]);
+      setCurrent(null);
+      setCurrentId(null);
+    }
   }
 
   function newResume() {
