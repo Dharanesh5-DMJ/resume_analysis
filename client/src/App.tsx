@@ -53,7 +53,7 @@ import {
   Target,
   Check
 } from 'lucide-react';
-import { api, json } from './api';
+import { API_BASE, api, json } from './api';
 
 type User = { id: string; name: string; email: string };
 
@@ -1669,7 +1669,7 @@ export default function App() {
     setBusy(true);
     try {
       // Send current live reactive draft state to export endpoint
-      const res = await fetch(`http://localhost:4000/api/resumes/export/docx`, {
+      const res = await fetch(`${API_BASE}/resumes/export/docx`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',

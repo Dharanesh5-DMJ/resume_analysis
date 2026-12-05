@@ -5,27 +5,103 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
+import mongoose from 'mongoose';
 import authRoutes from './routes/auth.js';
 import resumeRoutes from './routes/resumes.js';
 import analyzeRoutes from './routes/analyze.js';
 import jobsRoutes from './routes/jobs.js';
 import careerRoutes from './routes/career.js';
 
+let dbConnectPromise: Promise<typeof mongoose> | null = null;
+
+/**
+ * Connects to MongoDB and caches the connection promise across serverless invocations.
+ */
+export async function connectDatabase(): Promise<typeof mongoose> {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose;
+  }
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
+    throw new Error('MONGODB_URI environment variable is not configured.');
+  }
+  if (!dbConnectPromise) {
+    dbConnectPromise = mongoose.connect(uri).catch((err) => {
+      dbConnectPromise = null;
+      throw err;
+    });
+  }
+  return dbConnectPromise;
+}
+
+const configuredOrigins = (process.env.CLIENT_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+const vercelOrigins = [
+  process.env.VERCEL_URL,
+  process.env.VERCEL_BRANCH_URL,
+  process.env.VERCEL_PROJECT_PRODUCTION_URL
+]
+  .filter(Boolean)
+  .map((host) => `https://${host}`);
+
+const allowedOrigins = new Set([
+  ...configuredOrigins,
+  ...vercelOrigins,
+  'http://localhost:5173'
+]);
+
 const app = express();
+
+// Trust Vercel's reverse proxy so express-rate-limit reads client IPs accurately
+app.set('trust proxy', 1);
 
 // Security headers with Helmet
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 
-// CORS configuration for client origin with credentials
-app.use(cors({
-  origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
-  credentials: true
-}));
+// CORS configuration: allow same-origin requests, configured origins, Vercel URLs, and local dev
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const isSameOrigin = Boolean(
+    origin && host && (origin === `https://${host}` || origin === `http://${host}`)
+  );
+
+  cors({
+    origin: (reqOrigin, callback) => {
+      if (!reqOrigin || isSameOrigin || allowedOrigins.has(reqOrigin)) {
+        return callback(null, true);
+      }
+      if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(reqOrigin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${reqOrigin} not allowed by CORS`));
+    },
+    credentials: true
+  })(req, res, next);
+});
 
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
+
+// Ensure MongoDB connection is ready in serverless environments before handling API routes
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health') return next();
+  if (mongoose.connection.readyState === 1) return next();
+  if (!process.env.MONGODB_URI) {
+    return res.status(500).json({ error: 'Server database configuration is missing.' });
+  }
+  try {
+    await connectDatabase();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // 1. General API Rate Limiter
 const generalLimiter = rateLimit({
